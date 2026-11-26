@@ -26,6 +26,24 @@ export function getDb(): Client {
 export async function initDb() {
   const db = getDb();
 
+  // Table to store DoorSensor-IOT events
+  await db.execute(`
+    CREATE TABLE IF NOT EXISTS door_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      timestamp TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      door_status TEXT NOT NULL,
+      angle REAL DEFAULT 0.0,
+      max_angle REAL DEFAULT 0.0,
+      action TEXT DEFAULT 'PULL',
+      rssi INTEGER,
+      firmware_version TEXT,
+      topic TEXT,
+      raw_payload TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
   // Table to store metadata for each uploaded Excel sheet
   await db.execute(`
     CREATE TABLE IF NOT EXISTS uploads (
