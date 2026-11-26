@@ -5,13 +5,11 @@ import {
   Download,
   RefreshCw,
   ExternalLink,
-  ShieldCheck,
-  Server,
-  Cloud,
+  Table,
   FileSpreadsheet,
   Activity,
   CheckCircle2,
-  AlertTriangle
+  Share2
 } from 'lucide-react';
 
 interface DoorEvent {
@@ -24,7 +22,6 @@ interface DoorEvent {
   action: string;
   rssi: number | null;
   firmwareVersion: string;
-  topic: string;
 }
 
 export default function Home() {
@@ -32,19 +29,15 @@ export default function Home() {
   const [latestEvent, setLatestEvent] = useState<DoorEvent | null>(null);
   const [events, setEvents] = useState<DoorEvent[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
+  const [dataSource, setDataSource] = useState<string>('Google Sheets');
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
   const [lastUpdated, setLastUpdated] = useState<string>('');
 
-  // DB Cloud / Local Status
-  const [dbMode, setDbMode] = useState<'cloud' | 'local'>('local');
-
   useEffect(() => {
-    fetchDbStatus();
     fetchDoorData();
   }, [targetDevice]);
 
-  // Auto-refresh interval (every 3 seconds)
   useEffect(() => {
     if (!autoRefresh) return;
     const interval = setInterval(() => {
@@ -53,25 +46,16 @@ export default function Home() {
     return () => clearInterval(interval);
   }, [autoRefresh, targetDevice]);
 
-  const fetchDbStatus = async () => {
-    try {
-      const res = await fetch('/api/status');
-      const data = await res.json();
-      if (data.success) {
-        setDbMode(data.mode);
-      }
-    } catch (e) {}
-  };
-
   const fetchDoorData = async (showLoading = true) => {
     if (showLoading) setIsLoading(true);
     try {
-      const res = await fetch(`/api/door-event?deviceId=${encodeURIComponent(targetDevice)}&limit=50`);
+      const res = await fetch(`/api/door-event?deviceId=${encodeURIComponent(targetDevice)}`);
       const data = await res.json();
       if (data.success) {
         setLatestEvent(data.latest);
         setEvents(data.events || []);
-        setTotalCount(data.totalCount || 0);
+        setTotalCount(data.totalCount || (data.events ? data.events.length : 0));
+        setDataSource(data.source === 'google_sheets' ? 'Google Sheets (Live Cloud DB)' : 'Cloud SQLite');
         setLastUpdated(new Date().toLocaleTimeString());
       }
     } catch (err) {
@@ -97,8 +81,8 @@ export default function Home() {
             <div>
               <h1 className="text-xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
                 DoorSensor-IOT Live Monitor
-                <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-700">
-                  Vercel Cloud
+                <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                  Vercel + Google Sheets
                 </span>
               </h1>
               <p className="text-xs text-slate-500">
@@ -108,19 +92,10 @@ export default function Home() {
           </div>
 
           <div className="flex items-center gap-3 flex-wrap">
-            {/* Cloud Persistence Badge */}
-            <div className="flex items-center gap-2 text-xs bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg">
-              {dbMode === 'cloud' ? (
-                <>
-                  <Cloud className="w-4 h-4 text-emerald-600" />
-                  <span className="text-slate-700 font-medium">Turso Cloud SQLite (24/7 Online)</span>
-                </>
-              ) : (
-                <>
-                  <Server className="w-4 h-4 text-amber-500" />
-                  <span className="text-slate-700 font-medium">Local SQLite Mode</span>
-                </>
-              )}
+            {/* Database indicator */}
+            <div className="flex items-center gap-2 text-xs bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg text-emerald-800 font-medium">
+              <Table className="w-4 h-4 text-emerald-600" />
+              <span>{dataSource}</span>
             </div>
 
             {/* Download Excel Button */}
@@ -151,16 +126,16 @@ export default function Home() {
                 {isDoorOpen ? '🚪🔴' : '🚪🟢'}
               </div>
               <div>
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Live Status</span>
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Current Status (24/7 Cloud)</span>
                 <div className="flex items-center gap-3 mt-1">
                   <h2 className={`text-3xl font-extrabold tracking-tight ${
                     isDoorOpen ? 'text-rose-700' : 'text-emerald-700'
                   }`}>
-                    DOOR IS {latestEvent ? latestEvent.doorStatus : 'WAITING FOR DATA'}
+                    DOOR IS {latestEvent ? latestEvent.doorStatus : 'READY (WAITING FOR DATA)'}
                   </h2>
                 </div>
                 <p className="text-xs text-slate-600 mt-1">
-                  Last State Change: <strong className="text-slate-800">{latestEvent?.timestamp || 'No readings yet'}</strong>
+                  Last Updated: <strong className="text-slate-800">{latestEvent?.timestamp || 'Waiting for first event'}</strong>
                 </p>
               </div>
             </div>
@@ -229,7 +204,7 @@ export default function Home() {
             <div>
               <h3 className="text-base font-bold text-slate-900">Door Open &amp; Close Log History</h3>
               <p className="text-xs text-slate-500">
-                Real-time records from DoorSensor-IOT device ({targetDevice})
+                Persisted in Google Sheets &amp; Vercel 24/7
               </p>
             </div>
 
@@ -238,7 +213,7 @@ export default function Home() {
               download
               className="text-xs text-emerald-700 font-semibold hover:underline inline-flex items-center gap-1"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" /> Export All to Excel
+              <FileSpreadsheet className="w-3.5 h-3.5" /> Export All to Excel (.xlsx)
             </a>
           </div>
 
@@ -267,12 +242,11 @@ export default function Home() {
                     <th className="px-3 py-2 text-left font-semibold text-slate-700">Max Angle</th>
                     <th className="px-3 py-2 text-left font-semibold text-slate-700">Action</th>
                     <th className="px-3 py-2 text-left font-semibold text-slate-700">WiFi RSSI</th>
-                    <th className="px-3 py-2 text-left font-semibold text-slate-700">Firmware</th>
                   </tr>
                 </thead>
                 <tbody className="bg-white divide-y divide-slate-100 font-mono">
                   {events.map((ev, idx) => (
-                    <tr key={ev.id} className="hover:bg-slate-50 font-sans">
+                    <tr key={ev.id || idx} className="hover:bg-slate-50 font-sans">
                       <td className="px-3 py-2 text-slate-400 font-mono">{events.length - idx}</td>
                       <td className="px-3 py-2 text-slate-800 font-medium">{ev.timestamp}</td>
                       <td className="px-3 py-2">
@@ -290,9 +264,8 @@ export default function Home() {
                       <td className="px-3 py-2 text-slate-600 font-mono">{ev.maxAngle}°</td>
                       <td className="px-3 py-2 text-slate-600 font-mono">{ev.action}</td>
                       <td className="px-3 py-2 text-slate-600 font-mono">
-                        {ev.rssi !== null ? `${ev.rssi} dBm` : '--'}
+                        {ev.rssi !== null && ev.rssi !== undefined ? `${ev.rssi} dBm` : '--'}
                       </td>
-                      <td className="px-3 py-2 text-slate-400 text-[11px] font-mono">{ev.firmwareVersion || '--'}</td>
                     </tr>
                   ))}
                 </tbody>

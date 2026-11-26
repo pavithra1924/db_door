@@ -5,12 +5,9 @@ export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
-    await initDb();
-    const db = getDb();
-
     const body = await req.json();
 
-    // Support both flattened event objects and raw _dataset payloads
+    // 1. Parse fields
     let deviceId = body.deviceId || body["Device MAC"] || "Unknown";
     let doorStatus = body.doorStatus || body["Door Status"] || "UNKNOWN";
     let angle = Number(body.angle ?? body["Angle (deg)"] ?? 0.0);
@@ -22,7 +19,6 @@ export async function POST(req: NextRequest) {
     let timestamp = body.timestamp || body["Timestamp"] || new Date().toISOString().replace('T', ' ').substring(0, 19);
     let rawPayload = body.raw || JSON.stringify(body);
 
-    // If body contains _dataset format (directly from ESP32 or MQTT bridge)
     if (body._dataset) {
       const dataset = Array.isArray(body._dataset) ? body._dataset[0] : body._dataset;
       if (dataset) {
@@ -47,38 +43,63 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Insert into Cloud SQLite
-    const res = await db.execute({
-      sql: `INSERT INTO door_events 
-            (timestamp, device_id, door_status, angle, max_angle, action, rssi, firmware_version, topic, raw_payload)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-      args: [
-        timestamp,
-        deviceId,
-        doorStatus,
-        angle,
-        maxAngle,
-        action,
-        rssi !== null ? Number(rssi) : null,
-        firmwareVersion,
-        topic,
-        typeof rawPayload === 'string' ? rawPayload : JSON.stringify(rawPayload)
-      ]
-    });
+    const eventPayload = {
+      timestamp,
+      deviceId,
+      doorStatus,
+      angle,
+      maxAngle,
+      action,
+      rssi,
+      firmwareVersion,
+      topic
+    };
+
+    // 2. Forward to Google Sheets if configured!
+    const googleSheetUrl = process.env.GOOGLE_SHEET_WEBHOOK_URL;
+    let googleSheetSynced = false;
+    if (googleSheetUrl) {
+      try {
+        await fetch(googleSheetUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(eventPayload),
+        });
+        googleSheetSynced = true;
+      } catch (err) {
+        console.warn('Google Sheet forward warning:', err);
+      }
+    }
+
+    // 3. Also save to SQLite Database (dual persistence)
+    try {
+      await initDb();
+      const db = getDb();
+      await db.execute({
+        sql: `INSERT INTO door_events 
+              (timestamp, device_id, door_status, angle, max_angle, action, rssi, firmware_version, topic, raw_payload)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        args: [
+          timestamp,
+          deviceId,
+          doorStatus,
+          angle,
+          maxAngle,
+          action,
+          rssi !== null ? Number(rssi) : null,
+          firmwareVersion,
+          topic,
+          typeof rawPayload === 'string' ? rawPayload : JSON.stringify(rawPayload)
+        ]
+      });
+    } catch (dbErr) {
+      console.warn('SQLite log notice:', dbErr);
+    }
 
     return NextResponse.json({
       success: true,
-      message: `Door event logged successfully for device ${deviceId}`,
-      id: Number(res.lastInsertRowid),
-      event: {
-        timestamp,
-        deviceId,
-        doorStatus,
-        angle,
-        maxAngle,
-        action,
-        rssi
-      }
+      googleSheetSynced,
+      event: eventPayload
     });
 
   } catch (error: any) {
@@ -92,20 +113,35 @@ export async function POST(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   try {
+    const { searchParams } = new URL(req.url);
+    const deviceId = searchParams.get('deviceId') || '10:97:BD:31:C4:18';
+
+    // If Google Sheet Webhook is configured, fetch directly from Google Sheet!
+    const googleSheetUrl = process.env.GOOGLE_SHEET_WEBHOOK_URL;
+    if (googleSheetUrl) {
+      try {
+        const sheetRes = await fetch(googleSheetUrl, { cache: 'no-store' });
+        const sheetData = await sheetRes.json();
+        if (sheetData && sheetData.events) {
+          return NextResponse.json({
+            success: true,
+            source: 'google_sheets',
+            latest: sheetData.latest,
+            totalCount: sheetData.events.length,
+            events: sheetData.events
+          });
+        }
+      } catch (sheetErr) {
+        console.warn('Google Sheet fetch fallback to SQLite:', sheetErr);
+      }
+    }
+
+    // Fallback: Fetch from SQLite
     await initDb();
     const db = getDb();
 
-    const { searchParams } = new URL(req.url);
-    const deviceId = searchParams.get('deviceId') || '10:97:BD:31:C4:18';
-    const limit = parseInt(searchParams.get('limit') || '50', 10);
-    const page = parseInt(searchParams.get('page') || '1', 10);
-    const offset = (page - 1) * limit;
-
-    // Latest status
     const latestRes = await db.execute({
-      sql: `SELECT * FROM door_events 
-            WHERE device_id = ? 
-            ORDER BY id DESC LIMIT 1;`,
+      sql: `SELECT * FROM door_events WHERE device_id = ? ORDER BY id DESC LIMIT 1;`,
       args: [deviceId]
     });
 
@@ -121,21 +157,19 @@ export async function GET(req: NextRequest) {
       firmwareVersion: String(latestRes.rows[0].firmware_version || '')
     } : null;
 
-    // Count
     const countRes = await db.execute({
       sql: `SELECT COUNT(*) as count FROM door_events WHERE device_id = ?;`,
       args: [deviceId]
     });
     const totalCount = Number(countRes.rows[0]?.count || 0);
 
-    // List
     const listRes = await db.execute({
       sql: `SELECT id, timestamp, device_id, door_status, angle, max_angle, action, rssi, firmware_version, topic 
             FROM door_events 
             WHERE device_id = ? 
             ORDER BY id DESC 
-            LIMIT ? OFFSET ?;`,
-      args: [deviceId, limit, offset]
+            LIMIT 50;`,
+      args: [deviceId]
     });
 
     const events = listRes.rows.map(r => ({
@@ -153,11 +187,9 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
+      source: 'sqlite',
       latest,
       totalCount,
-      page,
-      limit,
-      totalPages: Math.ceil(totalCount / limit) || 1,
       events
     });
 
