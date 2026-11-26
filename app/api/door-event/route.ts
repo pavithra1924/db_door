@@ -55,23 +55,32 @@ export async function POST(req: NextRequest) {
       topic
     };
 
-    // 2. Forward to Google Sheets if configured!
+    // 2. Forward to Google Sheets if configured
     const googleSheetUrl = process.env.GOOGLE_SHEET_WEBHOOK_URL;
-    let googleSheetSynced = false;
+    let googleSheetResponse: any = null;
+    let googleSheetError = null;
+
     if (googleSheetUrl) {
       try {
-        await fetch(googleSheetUrl, {
+        // In Google Apps Script, redirect: 'follow' is essential because Apps Script returns a 302 redirect
+        const sheetResp = await fetch(googleSheetUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify(eventPayload),
+          redirect: 'follow',
         });
-        googleSheetSynced = true;
-      } catch (err) {
-        console.warn('Google Sheet forward warning:', err);
+        const respText = await sheetResp.text();
+        try {
+          googleSheetResponse = JSON.parse(respText);
+        } catch {
+          googleSheetResponse = respText;
+        }
+      } catch (err: any) {
+        googleSheetError = err.message || String(err);
       }
     }
 
-    // 3. Also save to SQLite Database (dual persistence)
+    // 3. Save to SQLite Database
     try {
       await initDb();
       const db = getDb();
@@ -98,7 +107,8 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      googleSheetSynced,
+      googleSheetResponse,
+      googleSheetError,
       event: eventPayload
     });
 
@@ -120,7 +130,10 @@ export async function GET(req: NextRequest) {
     const googleSheetUrl = process.env.GOOGLE_SHEET_WEBHOOK_URL;
     if (googleSheetUrl) {
       try {
-        const sheetRes = await fetch(googleSheetUrl, { cache: 'no-store' });
+        const sheetRes = await fetch(googleSheetUrl, { 
+          cache: 'no-store',
+          redirect: 'follow'
+        });
         const sheetData = await sheetRes.json();
         if (sheetData && sheetData.events) {
           return NextResponse.json({
